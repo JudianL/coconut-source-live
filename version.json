@@ -1,8 +1,8 @@
 {
   "version": "冬·冬至·母带v5.1",
-  "release_path": "releases/v5.1.js",
-  "url": "https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/releases/v5.1.js",
-  "sha256": "7c6f28abbb498f4b92c65421d38c64a790905d544b88e2b7948bf157ef86335f",
-  "size": 107029,
+  "release_path": "releases/v5.1-sync.js",
+  "url": "https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/releases/v5.1-sync.js",
+  "sha256": "e027aef26f009c299575a971ee3d697c2eda1e739b4effd9dd472ebcbda05954",
+  "size": 107463,
   "updated": "2026-12-22"
 }
