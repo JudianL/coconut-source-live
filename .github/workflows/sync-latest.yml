@@ -1,0 +1,37 @@
+name: Sync latest source
+
+on:
+  push:
+    paths:
+      - source.txt
+      - .github/workflows/sync-latest.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify
+        run: |
+          URL=$(sed -n '1p' source.txt)
+          EXPECT=$(sed -n '2p' source.txt)
+          curl -fsSL --retry 3 --max-time 60 "$URL" -o /tmp/latest.js
+          ACTUAL=$(sha256sum /tmp/latest.js | awk '{print $1}')
+          echo "actual=$ACTUAL"
+          [ "$ACTUAL" = "$EXPECT" ] || { echo "sha mismatch: $ACTUAL != $EXPECT"; exit 1; }
+          cp /tmp/latest.js latest.js
+      - name: Commit latest.js
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.js
+          if git diff --cached --quiet; then
+            echo "no change"
+          else
+            git commit -m "sync latest source $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push
+          fi
