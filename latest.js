@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
  * @description 椰子音源 × 回避聚合 QQ 增强池：五平台聚合播放，全平台无损 / 母带多路由顺序兜底
- * @version 冬·冬至·母带v5
+ * @version 冬·冬至·母带v5.1
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,11 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.1（2026-12-22，自动同步版）：
+ *     1) 音源取链逻辑与母带 v5 完全一致（五平台无损/母带、网易防 MP3 冒充、咪咕 ZQ24、全路由无损闸门）；
+ *     2) 新增轻量自动同步检查：初始化后读取公开分发库 version.json，发现版本变化时通过宿主
+ *        updateAlert 事件上报 updateUrl；配合瓜子音乐 3.1.18-auto 补丁可静默替换为新版，无需手动点更新；
+ *     3) 宿主不支持 updateAlert（普通 LX 播放器）时自动跳过，不影响任何播放功能。
  *   - 冬·冬至·母带 v5（2026-12-22）：
  *     1) 修复网易云「无损档返回 MP3」：网易云官方响应新增 level/type/br 档位闸门（如请求 lossless 却返回
  *        exhigh/mp3 直接判内容错误），自动落到 gdstudio 等可出真 FLAC 的路由；gdstudio 及其余网易兜底路由
@@ -2024,7 +2029,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.1 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
@@ -2034,3 +2039,40 @@ Logger.info('INIT', '可选配置: @tx_cookie ' + (HAS_TX_COOKIE ? '已填写' :
   + ' | @canxiang_token ' + (config.canxiang_token ? '已填写' : '使用内置')
   + ' | @wanfeng_key/@yunmge_token/@apizero_key ' + ((config.wanfeng_key || config.yunmge_token || config.apizero_key) ? '部分已填' : '未填（用内置默认值）')
   + ' | @migu_wen_key ' + (config.migu_wen_key ? '已填写' : '使用公共默认值'))
+
+
+// ==================== 自动同步检查（瓜子音乐自动更新补丁配合） ====================
+const AUTO_UPDATE_MANIFEST = 'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json'
+const AUTO_UPDATE_SCRIPT = 'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/latest.js'
+
+const getLocalScriptVersion = () => {
+  const raw = (currentScriptInfo && currentScriptInfo.rawScript) || ''
+  const match = /@version[ \t]+([^\r\n*]+)/.exec(raw)
+  return match ? match[1].trim() : ''
+}
+
+const checkAutoUpdate = () => {
+  if (!EVENT_NAMES.updateAlert) return
+  const localVersion = getLocalScriptVersion()
+  if (!localVersion) return
+  httpFetch(AUTO_UPDATE_MANIFEST + '?t=' + Date.now(), {
+    method: 'GET',
+    timeout: 8000,
+    headers: { 'Cache-Control': 'no-cache', Accept: 'application/json' },
+  }).then((res) => {
+    let info = res.body
+    if (typeof info === 'string') {
+      try { info = JSON.parse(info) } catch (e) { return }
+    }
+    if (!info || !info.version || info.version === localVersion) return
+    Logger.info('UPDATE', '发现新版 ' + info.version + '（当前 ' + localVersion + '），通知宿主自动更新')
+    send(EVENT_NAMES.updateAlert, {
+      log: '发现新版 ' + info.version + '，自动更新中',
+      updateUrl: info.url || AUTO_UPDATE_SCRIPT,
+    })
+  }).catch((e) => {
+    Logger.warn('UPDATE', '检查更新失败: ' + ((e && e.message) || e))
+  })
+}
+
+checkAutoUpdate()
