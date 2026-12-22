@@ -2042,7 +2042,10 @@ Logger.info('INIT', '可选配置: @tx_cookie ' + (HAS_TX_COOKIE ? '已填写' :
 
 
 // ==================== 自动同步检查（瓜子音乐自动更新补丁配合） ====================
-const AUTO_UPDATE_MANIFEST = 'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json'
+const AUTO_UPDATE_MANIFESTS = [
+  'https://raw.githubusercontent.com/JudianL/coconut-source-live/main/version.json',
+  'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
+]
 const AUTO_UPDATE_SCRIPT = 'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/latest.js'
 
 const getLocalScriptVersion = () => {
@@ -2051,19 +2054,27 @@ const getLocalScriptVersion = () => {
   return match ? match[1].trim() : ''
 }
 
-const checkAutoUpdate = () => {
-  if (!EVENT_NAMES.updateAlert) return
-  const localVersion = getLocalScriptVersion()
-  if (!localVersion) return
-  httpFetch(AUTO_UPDATE_MANIFEST + '?t=' + Date.now(), {
+const fetchUpdateManifest = (index) => {
+  if (index >= AUTO_UPDATE_MANIFESTS.length) return Promise.reject(new Error('manifest unavailable'))
+  return httpFetch(AUTO_UPDATE_MANIFESTS[index] + '?t=' + Date.now(), {
     method: 'GET',
-    timeout: 8000,
+    timeout: 4500,
     headers: { 'Cache-Control': 'no-cache', Accept: 'application/json' },
   }).then((res) => {
     let info = res.body
     if (typeof info === 'string') {
-      try { info = JSON.parse(info) } catch (e) { return }
+      try { info = JSON.parse(info) } catch (e) { info = null }
     }
+    if (!info || !info.version) throw new Error('manifest invalid')
+    return info
+  }).catch(() => fetchUpdateManifest(index + 1))
+}
+
+const checkAutoUpdate = () => {
+  if (!EVENT_NAMES.updateAlert) return
+  const localVersion = getLocalScriptVersion()
+  if (!localVersion) return
+  fetchUpdateManifest(0).then((info) => {
     if (!info || !info.version || info.version === localVersion) return
     Logger.info('UPDATE', '发现新版 ' + info.version + '（当前 ' + localVersion + '），通知宿主自动更新')
     send(EVENT_NAMES.updateAlert, {
