@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - source.txt
+      - version.json
       - .github/workflows/sync-latest.yml
   workflow_dispatch:
 
@@ -24,11 +25,18 @@ jobs:
           echo "actual=$ACTUAL"
           [ "$ACTUAL" = "$EXPECT" ] || { echo "sha mismatch: $ACTUAL != $EXPECT"; exit 1; }
           cp /tmp/latest.js latest.js
-      - name: Commit latest.js
+          REL=$(python3 -c "import json;print(json.load(open('version.json')).get('release_path','').strip())")
+          if [ -n "$REL" ]; then
+            mkdir -p "$(dirname "$REL")"
+            cp /tmp/latest.js "$REL"
+          fi
+      - name: Commit files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          REL=$(python3 -c "import json;print(json.load(open('version.json')).get('release_path','').strip())")
           git add latest.js
+          if [ -n "$REL" ]; then git add "$REL"; fi
           if git diff --cached --quiet; then
             echo "no change"
           else
