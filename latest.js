@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
- * @description 椰子音源 × 回避聚合 QQ 增强池：五平台聚合播放，全平台无损 / 母带多路由顺序兜底
- * @version 冬·冬至·母带v5.3
+ * @description 椰子音源 × 回避聚合 QQ 增强池：仅保留 QQ音乐 / 网易云音乐双平台，无损 / 母带多路由顺序兜底
+ * @version 冬·冬至·母带v5.4
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,10 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.4（2026-12-27，自动同步版）：
+ *     1) 音源范围收敛为仅 QQ音乐（tx）与网易云音乐（wy）两个平台，移除酷我（kw）、酷狗（kg）、咪咕（mg）的注册与初始化；
+ *     2) 仅保留两平台原有的无损/母带路由、档位闸门与自动同步逻辑，其他平台不再出现在 LX 音源列表中；
+ *     3) 自动巡检同步改为仅验证网易云、QQ音乐双平台的 flac / flac24bit / master 真 FLAC。
  *   - 冬·冬至·母带 v5.3（2026-12-27，自动同步版）：
  *     1) 加固自动同步：更新清单改为多线路并行竞速（fastly/testingcf/cdn/gcore 四个 jsDelivr 镜像
  *        + raw GitHub），任一线路返回有效 version.json 即刻触发，不再被单条线路超时拖住；
@@ -324,14 +328,11 @@ const inBackendCooldown = (source, name) => {
   return true
 }
 
-// ==================== 音质列表（标准 LX + Walnut 移动端扩展档） ====================
+// ==================== 音质列表（仅 QQ音乐 / 网易云音乐；标准 LX + Walnut 移动端扩展档） ====================
 // Walnut 使用 master/atmos_plus/atmos/hires，标准 LX 使用 flac24bit；全部保留，内部统一映射。
 const MUSIC_QUALITY = {
   wy: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
-  kw: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
   tx: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
-  kg: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
-  mg: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
 }
 const MUSIC_SOURCE = Object.keys(MUSIC_QUALITY)
 const LOWEST_QUALITY = '128k'
@@ -1896,14 +1897,11 @@ const MG_BACKENDS_RAW = [
 ]
 const MG_BACKENDS = MG_BACKENDS_RAW.map(b => ({ name: b.name, fetch: mgWrap(b.name, b.fetch) }))
 
-// ==================== 统一音源注册表 ====================
+// ==================== 统一音源注册表（仅保留 QQ音乐 / 网易云音乐） ====================
 // 平台名称、音质和后端在同一处注册，事件处理与初始化不再各自维护映射。
 const SOURCE_CONFIG = {
   wy: { name: '网易云音乐', qualitys: MUSIC_QUALITY.wy, backends: WY_BACKENDS },
-  kw: { name: '酷我音乐', qualitys: MUSIC_QUALITY.kw, backends: KW_BACKENDS },
   tx: { name: 'QQ音乐', qualitys: MUSIC_QUALITY.tx, backends: TX_BACKENDS },
-  kg: { name: '酷狗音乐', qualitys: MUSIC_QUALITY.kg, backends: KG_BACKENDS },
-  mg: { name: '咪咕音乐', qualitys: MUSIC_QUALITY.mg, backends: MG_BACKENDS },
 }
 
 // ==================== 歌曲 ID 提取与音质候选 ====================
@@ -2101,7 +2099,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.3 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.4 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
