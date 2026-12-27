@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
  * @description 椰子音源 × 回避聚合 QQ 增强池：仅保留 QQ音乐 / 网易云音乐双平台，无损 / 母带多路由顺序兜底
- * @version 冬·冬至·母带v5.4
+ * @version 冬·冬至·母带v5.5
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,11 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.5（2026-12-27，自动同步修复版）：
+ *     1) 修复多线路清单竞速导致版本来回降级：不再采用「第一个返回的清单」，改为收集全部线路结果后选取版本号最高的有效清单；
+ *     2) 增加版本号单调校验（v5.10 > v5.9 > v5.4 > v5.3 > v5.2），远端版本不高于本地时一律忽略，禁止 5.4 被旧缓存的 5.2/5.3 覆盖；
+ *     3) 更新地址只使用清单内指向不可变 release 的 cdn_url/url，不再回退可变的 latest.js，避免下载到错版；
+ *     4) 音源范围、QQ/网易取链与无损/母带闸门同 v5.4，未改动。
  *   - 冬·冬至·母带 v5.4（2026-12-27，自动同步版）：
  *     1) 音源范围收敛为仅 QQ音乐（tx）与网易云音乐（wy）两个平台，移除酷我（kw）、酷狗（kg）、咪咕（mg）的注册与初始化；
  *     2) 仅保留两平台原有的无损/母带路由、档位闸门与自动同步逻辑，其他平台不再出现在 LX 音源列表中；
@@ -2099,7 +2104,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.4 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.5 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
@@ -2113,14 +2118,14 @@ Logger.info('INIT', '可选配置: @tx_cookie ' + (HAS_TX_COOKIE ? '已填写' :
 
 // ==================== 自动同步检查（瓜子音乐自动更新补丁配合） ====================
 const AUTO_UPDATE_MANIFESTS = [
-  // 国内可达性优先：jsDelivr 多镜像 + raw GitHub 并行竞速，取第一个有效清单
+  // 多线路并行取清单，但绝不采用“第一个返回的清单”：旧缓存可能先返回 v5.2/v5.3。
+  // 必须等待所有线路返回后取版本号最高的有效清单，并只允许向更高版本更新。
   'https://fastly.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
   'https://testingcf.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
   'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
   'https://gcore.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
   'https://raw.githubusercontent.com/JudianL/coconut-source-live/main/version.json',
 ]
-const AUTO_UPDATE_SCRIPT = 'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/latest.js'
 
 const getLocalScriptVersion = () => {
   const raw = (currentScriptInfo && currentScriptInfo.rawScript) || ''
@@ -2128,12 +2133,45 @@ const getLocalScriptVersion = () => {
   return match ? match[1].trim() : ''
 }
 
+const parseVersionParts = (version) => {
+  const match = /v(\d+(?:\.\d+)*)/i.exec(String(version || ''))
+  return match ? match[1].split('.').map(n => parseInt(n, 10)) : null
+}
+
+// 返回 1 表示 a 比 b 新，-1 表示更旧，0 表示相同或无法比较；
+// 无法解析的版本按“相同”处理，宁可不更新也绝不降级。
+const compareVersions = (a, b) => {
+  const pa = parseVersionParts(a)
+  const pb = parseVersionParts(b)
+  if (!pa || !pb) return 0
+  const len = Math.max(pa.length, pb.length)
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] || 0
+    const y = pb[i] || 0
+    if (x !== y) return x > y ? 1 : -1
+  }
+  return 0
+}
+
 const fetchUpdateManifest = () => new Promise((resolve, reject) => {
+  if (!AUTO_UPDATE_MANIFESTS.length) {
+    reject(new Error('manifest unavailable'))
+    return
+  }
+  const valid = []
   let pending = AUTO_UPDATE_MANIFESTS.length
-  let settled = false
-  const failOne = () => {
+  let finished = false
+  const finishOne = (info) => {
+    if (info) valid.push(info)
     pending -= 1
-    if (pending <= 0 && !settled) { settled = true; reject(new Error('manifest unavailable')) }
+    if (pending > 0 || finished) return
+    finished = true
+    if (!valid.length) {
+      reject(new Error('manifest unavailable'))
+      return
+    }
+    valid.sort((x, y) => compareVersions(y.version, x.version))
+    resolve(valid[0])
   }
   AUTO_UPDATE_MANIFESTS.forEach((base) => {
     httpFetch(base + '?t=' + Date.now(), {
@@ -2145,13 +2183,16 @@ const fetchUpdateManifest = () => new Promise((resolve, reject) => {
       if (typeof info === 'string') {
         try { info = JSON.parse(info) } catch (e) { info = null }
       }
-      if (!info || !info.version) throw new Error('manifest invalid')
-      if (settled) return
-      settled = true
-      resolve(info)
-    }).catch(failOne)
+      if (!info || !info.version) {
+        finishOne(null)
+        return
+      }
+      Logger.debug('UPDATE', '线路清单 ' + base.split('/')[2] + ' -> ' + info.version)
+      finishOne(info)
+    }).catch(() => {
+      finishOne(null)
+    })
   })
-  if (!AUTO_UPDATE_MANIFESTS.length) reject(new Error('manifest unavailable'))
 })
 
 const checkAutoUpdate = () => {
@@ -2159,8 +2200,18 @@ const checkAutoUpdate = () => {
   const localVersion = getLocalScriptVersion()
   if (!localVersion) return
   fetchUpdateManifest().then((info) => {
-    if (!info || !info.version || info.version === localVersion) return
-    const target = info.cdn_url || info.url || AUTO_UPDATE_SCRIPT
+    if (!info || !info.version) return
+    const cmp = compareVersions(info.version, localVersion)
+    if (cmp <= 0) {
+      if (cmp < 0) Logger.info('UPDATE', '忽略较旧清单 ' + info.version + '（当前 ' + localVersion + '，禁止降级）')
+      return
+    }
+    // 只使用清单中指向不可变 release 的地址；缺失时放弃本次更新，不回退可能漂移的 latest.js。
+    const target = info.cdn_url || info.url
+    if (!target) {
+      Logger.warn('UPDATE', '清单缺少固定更新地址，已跳过：' + info.version)
+      return
+    }
     Logger.info('UPDATE', '发现新版 ' + info.version + '（当前 ' + localVersion + '），通知宿主自动更新')
     send(EVENT_NAMES.updateAlert, {
       log: '发现新版 ' + info.version + '，自动更新中',
