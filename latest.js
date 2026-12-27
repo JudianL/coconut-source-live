@@ -15,7 +15,7 @@
  * @changelog
  *   - 冬·冬至·母带 v5.3（2026-12-27，自动同步版）：
  *     1) 加固自动同步：更新清单改为多线路并行竞速（fastly/testingcf/cdn/gcore 四个 jsDelivr 镜像
- *        + raw GitHub + ghfast 镜像），任一线路返回有效 version.json 即刻触发，不再被单条线路超时拖住；
+ *        + raw GitHub），任一线路返回有效 version.json 即刻触发，不再被单条线路超时拖住；
  *     2) 更新包下载优先使用 version.json 的 cdn_url（豆包 CDN，国内稳定可达），缺失或失败时回退 url；
  *     3) 音源取链、无损闸门与其余逻辑同 v5.2，未改动。
  *   - 冬·冬至·母带 v5.2（2026-12-27，自动同步版）：
@@ -2115,7 +2115,7 @@ Logger.info('INIT', '可选配置: @tx_cookie ' + (HAS_TX_COOKIE ? '已填写' :
 
 // ==================== 自动同步检查（瓜子音乐自动更新补丁配合） ====================
 const AUTO_UPDATE_MANIFESTS = [
-  // 国内可达性优先：jsDelivr 多镜像 + raw GitHub + ghfast 镜像，并行竞速取第一个有效清单
+  // 国内可达性优先：jsDelivr 多镜像 + raw GitHub 并行竞速，取第一个有效清单
   'https://fastly.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
   'https://testingcf.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
   'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
