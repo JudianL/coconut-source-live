@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
- * @description 椰子音源 × 回避聚合 QQ 增强池：仅保留 QQ音乐 / 网易云音乐双平台，无损 / 母带多路由顺序兜底
- * @version 冬·冬至·母带v5.5
+ * @description 椰子音源 × 回避聚合 QQ 增强池：仅 QQ音乐 / 网易云音乐双平台，仅保留无损及以上档位（去掉128k/320k）
+ * @version 冬·冬至·母带v5.6
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,10 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.6（2026-12-28，纯无损档位版）：
+ *     1) 音质列表去掉 128k、320k 两档，QQ音乐与网易云音乐仅保留 flac / flac24bit / hires / atmos / atmos_plus / master；
+ *     2) 最低默认档位改为 flac，无损降级链只包含无损/母带档位，不再向 320k/128k 有损档回退；
+ *     3) 仅保留 QQ/网易双平台、原有取链路由、真 FLAC 闸门与防降级自动同步逻辑同 v5.5。
  *   - 冬·冬至·母带 v5.5（2026-12-27，自动同步修复版）：
  *     1) 修复多线路清单竞速导致版本来回降级：不再采用「第一个返回的清单」，改为收集全部线路结果后选取版本号最高的有效清单；
  *     2) 增加版本号单调校验（v5.10 > v5.9 > v5.4 > v5.3 > v5.2），远端版本不高于本地时一律忽略，禁止 5.4 被旧缓存的 5.2/5.3 覆盖；
@@ -333,14 +337,14 @@ const inBackendCooldown = (source, name) => {
   return true
 }
 
-// ==================== 音质列表（仅 QQ音乐 / 网易云音乐；标准 LX + Walnut 移动端扩展档） ====================
+// ==================== 音质列表（仅 QQ音乐 / 网易云音乐；仅无损及以上，去掉 128k / 320k） ====================
 // Walnut 使用 master/atmos_plus/atmos/hires，标准 LX 使用 flac24bit；全部保留，内部统一映射。
 const MUSIC_QUALITY = {
-  wy: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
-  tx: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
+  wy: ['flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
+  tx: ['flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
 }
 const MUSIC_SOURCE = Object.keys(MUSIC_QUALITY)
-const LOWEST_QUALITY = '128k'
+const LOWEST_QUALITY = 'flac'
 
 // ==================== 各平台音质参数映射 ====================
 const TX_FILE_CONFIG = {
@@ -1931,14 +1935,12 @@ const uniq = (arr) => {
 // 高音质档优先取真母带/高解析，无更高档时可降到无损，但各后端无损闸门禁止返回有损文件。
 const WALNUT_QUALITY_ALIAS = { master: 'flac24bit', atmos_plus: 'flac24bit', atmos: 'flac24bit', hires: 'flac24bit' }
 const QUALITY_FALLBACKS = {
-  master: ['master', 'flac24bit', 'hires', 'flac', '320k', '128k'],
-  hires: ['hires', 'flac24bit', 'flac', '320k', '128k'],
-  atmos_plus: ['atmos_plus', 'atmos', 'master', 'hires', 'flac24bit', 'flac', '320k', '128k'],
-  atmos: ['atmos', 'atmos_plus', 'master', 'hires', 'flac24bit', 'flac', '320k', '128k'],
-  flac24bit: ['flac24bit', 'hires', 'master', 'flac', '320k', '128k'],
-  flac: ['flac', '320k', '128k'],
-  '320k': ['320k', '128k'],
-  '128k': ['128k'],
+  master: ['master', 'flac24bit', 'hires', 'flac'],
+  hires: ['hires', 'flac24bit', 'flac'],
+  atmos_plus: ['atmos_plus', 'atmos', 'master', 'hires', 'flac24bit', 'flac'],
+  atmos: ['atmos', 'atmos_plus', 'master', 'hires', 'flac24bit', 'flac'],
+  flac24bit: ['flac24bit', 'hires', 'master', 'flac'],
+  flac: ['flac'],
 }
 const getQualityCandidates = (source, requestedQuality) => {
   const supported = MUSIC_QUALITY[source] || [LOWEST_QUALITY]
@@ -2104,7 +2106,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.5 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.6 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
