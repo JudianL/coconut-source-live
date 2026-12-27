@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
  * @description 椰子音源 × 回避聚合 QQ 增强池：仅 QQ音乐 / 网易云音乐双平台，仅保留无损及以上档位（去掉128k/320k）
- * @version 冬·冬至·母带v5.6
+ * @version 冬·冬至·母带v5.7
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,15 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.7（2026-12-28，QQ 无损修复版）：
+ *     1) vkeys 主/备端点、收集聚合、MF·Z 均已失效（503/超时/DNS/仅 m4a），QQ 无损三档全部失败；
+ *     2) 新增「迴·海棠无损」置于 QQ 池首位：复用海棠网关签名票据（HMAC-SHA256）解析 QQ lossless，
+ *        实测《晴天》F000 flac 55MB、Range 206 + fLaC 文件头；仅接受 lossless 档真 FLAC，
+ *        更高档位不冒充，由原有质量降级链回落到 flac，避免把普通无损当母带；
+ *     3) 移除已实测失效的 vkeys 主/备、MF·Z、收集聚合路由，保留 QQ官方vkey（配置 @tx_cookie 可出母带）
+ *        与 HYWmusic（配置 @hyw_key）作为高阶后备；平台、音质列表、自动同步规则不变；
+ *     4) 网易星海令牌端点偶发 503 超时：令牌请求超时 4s→1.8s，失败后 60 秒内不再重复空等，
+ *        让 gdstudio 等真 FLAC 无损路由在 7 秒预算内稳定接手，避免母带档巡检被拖超时。
  *   - 冬·冬至·母带 v5.6（2026-12-28，纯无损档位版）：
  *     1) 音质列表去掉 128k、320k 两档，QQ音乐与网易云音乐仅保留 flac / flac24bit / hires / atmos / atmos_plus / master；
  *     2) 最低默认档位改为 flac，无损降级链只包含无损/母带档位，不再向 320k/128k 有损档回退；
@@ -679,6 +688,204 @@ const hbGet = (url, headers = {}) => httpFetch(url, {
   headers: Object.assign({ 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }, headers),
 })
 
+// ---------- 海棠网关（QQ lossless 真 FLAC，免 Cookie） ----------
+// 2026-12-28 实测：vkeys/收集聚合/MF·Z 等 QQ 路由已失效，海棠网关 /v1/music/resolve-url
+// 的 tx lossless 可直出 F000 完整 FLAC（《晴天》55,397,039 字节，Range 206 + fLaC）。
+// 网关要求 HMAC-SHA256 请求签名与短期票据；票据过期前 60 秒自动刷新。
+const HAITANG_GW = {
+  appId: 'qingmusic-android',
+  appVersion: '1.4.0',
+  key: 'qm-gw-7c1f4e9a2b8d5360e1a7c4f9b2d8036c',
+  base: 'https://musicserver.haitangw.cc/v1',
+}
+const htRotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0
+const htUtf8 = (str) => {
+  const bytes = []
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i)
+    if (c < 0x80) bytes.push(c)
+    else if (c < 0x800) {
+      bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63))
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+      const d = str.charCodeAt(++i)
+      if (d >= 0xdc00 && d <= 0xdfff) {
+        const cp = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00)
+        bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63))
+      } else {
+        bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+        i--
+      }
+    } else {
+      bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+    }
+  }
+  return bytes
+}
+const htSha256Bytes = (inputBytes) => {
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]
+  const bytes = inputBytes.slice()
+  const bitLen = bytes.length * 8
+  bytes.push(0x80)
+  while (bytes.length % 64 !== 56) bytes.push(0)
+  bytes.push(0, 0, 0, 0, (bitLen >>> 24) & 255, (bitLen >>> 16) & 255, (bitLen >>> 8) & 255, bitLen & 255)
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19
+  const w = new Array(64)
+  for (let off = 0; off < bytes.length; off += 64) {
+    for (let t = 0; t < 16; t++) {
+      const i = off + t * 4
+      w[t] = ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0
+    }
+    for (let t = 16; t < 64; t++) {
+      const s0 = htRotr(w[t - 15], 7) ^ htRotr(w[t - 15], 18) ^ (w[t - 15] >>> 3)
+      const s1 = htRotr(w[t - 2], 17) ^ htRotr(w[t - 2], 19) ^ (w[t - 2] >>> 10)
+      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) >>> 0
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7
+    for (let t = 0; t < 64; t++) {
+      const S1 = htRotr(e, 6) ^ htRotr(e, 11) ^ htRotr(e, 25)
+      const ch = (e & f) ^ (~e & g)
+      const t1 = (h + S1 + ch + K[t] + w[t]) >>> 0
+      const S0 = htRotr(a, 2) ^ htRotr(a, 13) ^ htRotr(a, 22)
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const t2 = (S0 + maj) >>> 0
+      h = g; g = f; f = e; e = (d + t1) >>> 0
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => x.toString(16).padStart(8, '0')).join('')
+}
+const htSha256Hex = (str) => htSha256Bytes(htUtf8(str))
+const htHmacHex = (key, data) => {
+  let keyBytes = htUtf8(key)
+  if (keyBytes.length > 64) {
+    const kh = htSha256Bytes(keyBytes)
+    keyBytes = []
+    for (let i = 0; i < kh.length; i += 2) keyBytes.push(parseInt(kh.substr(i, 2), 16))
+  }
+  const k = new Array(64).fill(0)
+  for (let i = 0; i < keyBytes.length; i++) k[i] = keyBytes[i]
+  const inner = []
+  const outer = []
+  for (let i = 0; i < 64; i++) {
+    inner.push(k[i] ^ 0x36)
+    outer.push(k[i] ^ 0x5c)
+  }
+  const innerHex = htSha256Bytes(inner.concat(htUtf8(data)))
+  const innerBytes = []
+  for (let i = 0; i < innerHex.length; i += 2) innerBytes.push(parseInt(innerHex.substr(i, 2), 16))
+  return htSha256Bytes(outer.concat(innerBytes))
+}
+const htRandomHex = (len) => {
+  const chars = '0123456789abcdef'
+  let out = ''
+  for (let i = 0; i < len; i++) out += chars.charAt(Math.floor(Math.random() * 16))
+  return out
+}
+const htUrlPath = (u) => {
+  let n = String(u)
+  const i = n.indexOf('://')
+  if (i !== -1) n = n.slice(i + 3)
+  const s = n.indexOf('/')
+  if (s === -1) return '/'
+  let p = n.slice(s)
+  const h = p.indexOf('#')
+  if (h !== -1) p = p.slice(0, h)
+  const q = p.indexOf('?')
+  if (q !== -1) p = p.slice(0, q)
+  return p || '/'
+}
+const htDeviceId = 'qingmusic-android-' + htRandomHex(32)
+let htTicketCache = { ticket: '', expiresAt: 0 }
+let htTicketPending = null
+const htHeaders = (method, url, bodyStr) => {
+  const ts = String(Date.now())
+  const nonce = htRandomHex(32)
+  const canonical = [
+    HAITANG_GW.appId, ts, nonce, String(method || 'GET').toUpperCase(),
+    htUrlPath(url), htSha256Hex(bodyStr == null ? '' : bodyStr),
+  ].join('\n')
+  return {
+    'X-Request-Id': 'qm-' + Date.now().toString(36) + '-' + htRandomHex(10),
+    'X-Qing-App-Id': HAITANG_GW.appId,
+    'X-Qing-App-Version': HAITANG_GW.appVersion,
+    'X-Qing-Device-Id': htDeviceId,
+    'X-Qing-Ts': ts,
+    'X-Qing-Nonce': nonce,
+    'X-Qing-Sign': htHmacHex(HAITANG_GW.key, canonical),
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'User-Agent': 'lx-music-' + (env || 'desktop') + '/' + (version || '2.0.0'),
+  }
+}
+const htGetTicket = async () => {
+  const now = Date.now()
+  if (htTicketCache.ticket && now < htTicketCache.expiresAt) return htTicketCache.ticket
+  if (htTicketPending) return htTicketPending
+  htTicketPending = (async () => {
+    const body = JSON.stringify({ deviceId: htDeviceId, appVersion: HAITANG_GW.appVersion, platform: 'android' })
+    const url = HAITANG_GW.base + '/gateway/ticket'
+    const res = await httpFetch(url, {
+      method: 'POST', timeout: 4500,
+      headers: htHeaders('POST', url, body), body,
+    })
+    const data = res.body
+    if (!data || !data.ticket) {
+      throw new Error('海棠网关: 领取票据失败 ' + ((data && (data.message || data.code)) || ('HTTP ' + res.statusCode)))
+    }
+    const ttl = Number(data.expiresAt) || 0
+    const expiresAt = ttl > now ? ttl : now + 10 * 60 * 1000
+    htTicketCache = { ticket: data.ticket, expiresAt: Math.max(expiresAt - 60000, now + 5000) }
+    return htTicketCache.ticket
+  })()
+  try {
+    return await htTicketPending
+  } finally {
+    htTicketPending = null
+  }
+}
+const htResolve = async (source, rid, level) => {
+  const url = HAITANG_GW.base + '/music/resolve-url'
+  const body = JSON.stringify({ source, rid: String(rid), level })
+  const headers = htHeaders('POST', url, body)
+  headers.Authorization = 'Bearer ' + (await htGetTicket())
+  const res = await httpFetch(url, { method: 'POST', timeout: 4500, headers, body })
+  return res.body
+}
+const hbHaitang = async (songmid, quality, musicInfo = {}) => {
+  // 网关目前只对 tx 的 lossless 返回真 FLAC；hires 返回 404 的 RS 前缀、master/atmos 返回 m4a，
+  // 因此该后端只承接 flac 档，绝不把普通无损冒充为母带/高解析，更高档由降级链回落接手。
+  if (quality !== 'flac') throw contentError('海棠网关: 仅支持 flac 真无损，不冒充 ' + quality)
+  const { mid } = await hbQQMid(songmid, musicInfo)
+  if (!mid) throw contentError('海棠网关: 缺少 songmid')
+  let res = await htResolve('tx', mid, 'lossless')
+  if (res && Number(res.code) !== 0 && /ticket/i.test(String(res.message || res.reason || ''))) {
+    htTicketCache = { ticket: '', expiresAt: 0 }
+    res = await htResolve('tx', mid, 'lossless')
+  }
+  const data = res && res.data
+  const url = data && data.url
+  if (!res || Number(res.code) !== 0 || !url) {
+    throw contentError('海棠网关: ' + ((res && (res.message || res.reason || res.code)) || '无数据'))
+  }
+  if (data.need_decrypt) throw contentError('海棠网关: 返回加密文件')
+  if (!audioUrlLooksFlac(url)) throw contentError('海棠网关: 无损档返回非 FLAC')
+  const clean = normalizeUrl(url).replace(/^http:\/\//, 'https://')
+  if (!(await probeFlacUrl(clean))) throw contentError('海棠网关: 直链未通过真 FLAC 文件头校验')
+  return clean
+}
+
 // ---------- vkeys 母带直连（旧版 song/link 接口，实测可拿到真无损/母带） ----------
 // 实测《晴天》等多首：128k→M500、320k→M800、flac→F000、flac24bit→AI00(5.5Mbps)、
 // hires→Q0000(925kbps)、atmos→Q0010(2.3Mbps)、master→AI00。免 Cookie，返回 https 206 + fLaC。
@@ -989,12 +1196,10 @@ const txWrap = (name, fn) => async (songmid, quality, musicInfo = {}) => {
   return url
 }
 const TX_BACKENDS = [
-  // 首选：vkeys 旧版 song/link，直接给 F000/AI00 真无损与母带，排最前。
-  { name: '迴·vkeys母带', fetch: txWrap('vkeys母带', hbVkeysLink) },
-  {
-    name: 'vkeys·VIP高音质',
-    fetch: vkeysQQ,
-  },
+  // 首选：海棠网关 tx lossless，2026-12-28 实测直出 F000 完整真 FLAC（Range 206 + fLaC）。
+  // 该路由只承接 flac 档，更高档位不冒充，由原有降级链最终回落到 flac。
+  { name: '迴·海棠无损', fetch: hbHaitang },
+  // 高阶后备：配置 @tx_cookie 后可按账号权限取真母带/高解析；未配置时快速返回无数据。
   {
     name: 'QQ官方vkey',
     fetch: async (songmid, quality, musicInfo = {}) => {
@@ -1029,17 +1234,14 @@ const TX_BACKENDS = [
       throw contentError('QQ官方vkey: 无数据')
     },
   },
-  {
-    name: 'MF·Z QQ',
-    fetch: mfZQQ,
-  },
+  // 高阶后备：配置 @hyw_key 后启用；未配置时快速失败。
   {
     name: 'HYWmusic',
     fetch: async (songmid, quality) => getHywUrl('tx', songmid, quality),
   },
-  // 兜底：收集聚合给的是 128k AAC（C400/m4a），只在前面全部失手时使用。
-  { name: '迴·收集聚合', fetch: hbWrap('收集聚合', hbShouji) },
-].map(b => ({ name: b.name, fetch: b.name === '迴·vkeys母带' || b.name === '迴·收集聚合' ? b.fetch : txWrap(b.name, b.fetch) }))
+  // 已实测失效并移出池：vkeys 主/备（503 超时）、MF·Z（ws.suol.cc DNS 失败）、
+  // 收集聚合（cyapi.top 503 且仅返回 m4a），避免死路由耗尽 7 秒取链预算。
+].map(b => ({ name: b.name, fetch: txWrap(b.name, b.fetch) }))
 
 // ==================== 网易云后端池 ====================
 const WY_LEVEL_RANK = { standard: 0, higher: 1, exhigh: 2, lossless: 3, hires: 4, jyeffect: 4, sky: 5, jymaster: 5 }
@@ -1353,10 +1555,11 @@ const HB_XH_MIN_RANK = { '128k': 0, '320k': 1, flac: 2, flac24bit: 2, hires: 3, 
 let hbXhToken = ''
 let hbXhTokenAt = 0
 let hbXhTokenPending = null
+let hbXhTokenFailAt = 0
 
 const hbXhGetToken = async () => {
   const res = await httpFetch(HB_XH_BASE + 'token.php?device_id=' + encodeURIComponent(HB_XH_DEVICE), {
-    method: 'GET', timeout: 4000,
+    method: 'GET', timeout: 1800,
     headers: { 'User-Agent': 'lx-music', 'X-Client': HB_XH_CLIENT },
   })
   const d = res.body
@@ -1366,11 +1569,20 @@ const hbXhGetToken = async () => {
 
 const hbXhEnsureToken = async (force = false) => {
   if (!force && hbXhToken && Date.now() - hbXhTokenAt < 240000) return hbXhToken
+  // 令牌端点 2026-12-28 实测偶发 503 连接超时：失败后 60 秒内直接判无令牌，
+  // 避免每次取链都空等 4 秒把网易母带档的 7 秒预算耗尽；其他无损路由仍可兜底。
+  if (!force && !hbXhToken && Date.now() - hbXhTokenFailAt < 60000) return ''
   if (!hbXhTokenPending) hbXhTokenPending = hbXhGetToken().catch(() => '')
   let tk = ''
   try { tk = await hbXhTokenPending } catch (e) { tk = '' }
   hbXhTokenPending = null
-  if (tk) { hbXhToken = tk; hbXhTokenAt = Date.now() }
+  if (tk) {
+    hbXhToken = tk
+    hbXhTokenAt = Date.now()
+    hbXhTokenFailAt = 0
+  } else if (!hbXhToken) {
+    hbXhTokenFailAt = Date.now()
+  }
   return hbXhToken
 }
 
@@ -2106,7 +2318,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.6 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.7 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
