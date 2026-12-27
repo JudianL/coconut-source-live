@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
  * @description 椰子音源 × 回避聚合 QQ 增强池：五平台聚合播放，全平台无损 / 母带多路由顺序兜底
- * @version 冬·冬至·母带v5.1
+ * @version 冬·冬至·母带v5.2
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,14 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.2（2026-12-27，自动同步版）：
+ *     1) 修复网易云全线路失效：原 5 条网易后端（MF·Thomas 接口 404、gdstudio 超时、ikun 403、
+ *        官方匿名仅返有损、HYW 未配置）全部取不到无损，flac 请求被降级成 320k MP3；
+ *     2) 新增「迴·星海网易母带」并置于网易池首位：复用 yy.kxwa.top 自建通道（与星海酷狗/酷我共用
+ *        xh3 令牌与 X-Client），source=wy 按 songmid 直出网易无损 FLAC（flac/hires/master 实测
+ *        真 fLaC），带 quality/quality_fallback/format/br 档位闸门，拒绝有损与降级冒充；
+ *     3) 音质映射：flac→flac、flac24bit→master、hires→hires、master→master、atmos/atmos_plus→atmos、
+ *        320k/128k 原样；其余四个平台与 5.1 逻辑不变，全平台无损闸门保留。
  *   - 冬·冬至·母带 v5.1（2026-12-22，自动同步版）：
  *     1) 音源取链逻辑与母带 v5 完全一致（五平台无损/母带、网易防 MP3 冒充、咪咕 ZQ24、全路由无损闸门）；
  *     2) 新增轻量自动同步检查：初始化后读取公开分发库 version.json，发现版本变化时通过宿主
@@ -1047,6 +1055,12 @@ const wyWrap = (name, fn) => async (songmid, quality, musicInfo = {}) => {
 }
 
 const WY_BACKENDS_RAW = [
+  // 首选：星海自建后端直出网易真无损/母带 FLAC（2026-12-27 实测起风了/平凡之路 flac/hires/master 全通）。
+  // 原有 5 条网易路由近期陆续失效（Thomas 404、gdstudio 超时、ikun 403、官方匿名仅返有损），保留作兜底。
+  {
+    name: '迴·星海网易母带',
+    fetch: (songmid, quality, musicInfo = {}) => hbXinghaiWy(songmid, quality, musicInfo),
+  },
   {
     name: 'MF·Thomas 网易母带',
     fetch: async (songmid, quality) => mfThomas('wy', songmid, quality),
@@ -1441,6 +1455,59 @@ const hbXinghaiKw = async (songmid, quality, musicInfo = {}) => {
     if (fmt && fmt !== 'flac') throw contentError('星海酷我: 实返 ' + fmt + '，未达无损')
     const br = Number(String(d.br || '').replace(/[^\d]/g, '')) || 0
     if (br && br < 500) throw contentError('星海酷我: 实返 ' + br + 'kbps，未达无损')
+  }
+  return normalizeUrl(d.url)
+}
+
+// ---------- 星海网易母带（同一 yy.kxwa.top 自建通道，source=wy；实测直出真 FLAC） ----------
+// 网易最高档为 master（jymaster，24bit+）；flac24bit 优先按 master 请求、闸门最低接受 flac 档，
+// hires 要求实返 hires 及以上，master 要求实返 master。任何有损/降级返回一律判内容错误，交给下一条路由。
+const HB_XH_WY_Q = { '128k': '128k', '320k': '320k', flac: 'flac', flac24bit: 'master', hires: 'hires', master: 'master', atmos: 'atmos', atmos_plus: 'atmos' }
+const hbXinghaiWy = async (songmid, quality, musicInfo = {}) => {
+  const q = HB_XH_WY_Q[quality]
+  if (!q) throw contentError('星海网易: 不支持的音质')
+  const id = String(songmid || musicInfo.hash || '').trim()
+  if (!id) throw contentError('星海网易: 缺少歌曲 ID')
+  const params = ['source=wy', 'quality=' + q, 'songmid=' + encodeURIComponent(id)]
+  const api = HB_XH_BASE + '?' + params.join('&')
+  let d = null
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const tk = await hbXhEnsureToken(attempt > 0)
+    if (!tk) throw contentError('星海网易: 获取令牌失败')
+    let res
+    try {
+      res = await httpFetch(api, {
+        method: 'GET', timeout: 4000,
+        headers: { 'User-Agent': 'lx-music', 'X-Client': HB_XH_CLIENT, 'X-Token': tk },
+      })
+    } catch (e) {
+      throw contentError('星海网易: ' + ((e && e.message) || '网络错误'))
+    }
+    d = res.body
+    const auth = d && d.auth
+    if (auth && (auth.tk_mismatch === true || auth.tk_error || auth.device_id === 'untrusted-token')) {
+      hbXhToken = ''; hbXhTokenAt = 0
+      continue
+    }
+    break
+  }
+  if (!d || typeof d !== 'object') throw contentError('星海网易: 响应异常')
+  if (Number(d.code) !== 200 || !d.url) throw contentError('星海网易: ' + (d.msg || ('code ' + d.code)))
+  // 档位闸门：拒绝上游静默降级（如请求 master 却实返 flac/320k MP3 或 quality_fallback=1）。
+  const gotRank = HB_XH_RANK[d.quality]
+  const wantRank = HB_XH_MIN_RANK[quality]
+  if (typeof gotRank === 'number' && typeof wantRank === 'number' && gotRank < wantRank) {
+    throw contentError('星海网易: 实返 ' + d.quality + '，未达 ' + quality)
+  }
+  if (d.quality_fallback === 1 || d.quality_fallback === true) {
+    throw contentError('星海网易: 上游降级兜底返回 ' + (d.quality || '未知音质') + '，未达 ' + quality)
+  }
+  if (isLosslessQuality(quality)) {
+    const fmt = String(d.format || '').toLowerCase()
+    if (fmt && fmt !== 'flac') throw contentError('星海网易: 实返 ' + fmt + '，未达无损')
+    const br = Number(String(d.br || '').replace(/[^\d]/g, '')) || 0
+    const minBr = (LOSSLESS_MIN_KBPS[quality] || 500) * 1000
+    if (br && br < minBr) throw contentError('星海网易: 实返 ' + Math.round(br / 1000) + 'kbps，未达 ' + quality)
   }
   return normalizeUrl(d.url)
 }
@@ -2029,7 +2096,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.1 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.2 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
