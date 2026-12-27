@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
  * @description 椰子音源 × 回避聚合 QQ 增强池：五平台聚合播放，全平台无损 / 母带多路由顺序兜底
- * @version 冬·冬至·母带v5.2
+ * @version 冬·冬至·母带v5.3
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,11 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.3（2026-12-27，自动同步版）：
+ *     1) 加固自动同步：更新清单改为多线路并行竞速（fastly/testingcf/cdn/gcore 四个 jsDelivr 镜像
+ *        + raw GitHub + ghfast 镜像），任一线路返回有效 version.json 即刻触发，不再被单条线路超时拖住；
+ *     2) 更新包下载优先使用 version.json 的 cdn_url（豆包 CDN，国内稳定可达），缺失或失败时回退 url；
+ *     3) 音源取链、无损闸门与其余逻辑同 v5.2，未改动。
  *   - 冬·冬至·母带 v5.2（2026-12-27，自动同步版）：
  *     1) 修复网易云全线路失效：原 5 条网易后端（MF·Thomas 接口 404、gdstudio 超时、ikun 403、
  *        官方匿名仅返有损、HYW 未配置）全部取不到无损，flac 请求被降级成 320k MP3；
@@ -2096,7 +2101,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.2 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.3 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
@@ -2110,8 +2115,12 @@ Logger.info('INIT', '可选配置: @tx_cookie ' + (HAS_TX_COOKIE ? '已填写' :
 
 // ==================== 自动同步检查（瓜子音乐自动更新补丁配合） ====================
 const AUTO_UPDATE_MANIFESTS = [
-  'https://raw.githubusercontent.com/JudianL/coconut-source-live/main/version.json',
+  // 国内可达性优先：jsDelivr 多镜像 + raw GitHub + ghfast 镜像，并行竞速取第一个有效清单
+  'https://fastly.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
+  'https://testingcf.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
   'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
+  'https://gcore.jsdelivr.net/gh/JudianL/coconut-source-live@main/version.json',
+  'https://raw.githubusercontent.com/JudianL/coconut-source-live/main/version.json',
 ]
 const AUTO_UPDATE_SCRIPT = 'https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/latest.js'
 
@@ -2121,32 +2130,43 @@ const getLocalScriptVersion = () => {
   return match ? match[1].trim() : ''
 }
 
-const fetchUpdateManifest = (index) => {
-  if (index >= AUTO_UPDATE_MANIFESTS.length) return Promise.reject(new Error('manifest unavailable'))
-  return httpFetch(AUTO_UPDATE_MANIFESTS[index] + '?t=' + Date.now(), {
-    method: 'GET',
-    timeout: 4500,
-    headers: { 'Cache-Control': 'no-cache', Accept: 'application/json' },
-  }).then((res) => {
-    let info = res.body
-    if (typeof info === 'string') {
-      try { info = JSON.parse(info) } catch (e) { info = null }
-    }
-    if (!info || !info.version) throw new Error('manifest invalid')
-    return info
-  }).catch(() => fetchUpdateManifest(index + 1))
-}
+const fetchUpdateManifest = () => new Promise((resolve, reject) => {
+  let pending = AUTO_UPDATE_MANIFESTS.length
+  let settled = false
+  const failOne = () => {
+    pending -= 1
+    if (pending <= 0 && !settled) { settled = true; reject(new Error('manifest unavailable')) }
+  }
+  AUTO_UPDATE_MANIFESTS.forEach((base) => {
+    httpFetch(base + '?t=' + Date.now(), {
+      method: 'GET',
+      timeout: 4500,
+      headers: { 'Cache-Control': 'no-cache', Accept: 'application/json' },
+    }).then((res) => {
+      let info = res.body
+      if (typeof info === 'string') {
+        try { info = JSON.parse(info) } catch (e) { info = null }
+      }
+      if (!info || !info.version) throw new Error('manifest invalid')
+      if (settled) return
+      settled = true
+      resolve(info)
+    }).catch(failOne)
+  })
+  if (!AUTO_UPDATE_MANIFESTS.length) reject(new Error('manifest unavailable'))
+})
 
 const checkAutoUpdate = () => {
   if (!EVENT_NAMES.updateAlert) return
   const localVersion = getLocalScriptVersion()
   if (!localVersion) return
-  fetchUpdateManifest(0).then((info) => {
+  fetchUpdateManifest().then((info) => {
     if (!info || !info.version || info.version === localVersion) return
+    const target = info.cdn_url || info.url || AUTO_UPDATE_SCRIPT
     Logger.info('UPDATE', '发现新版 ' + info.version + '（当前 ' + localVersion + '），通知宿主自动更新')
     send(EVENT_NAMES.updateAlert, {
       log: '发现新版 ' + info.version + '，自动更新中',
-      updateUrl: info.url || AUTO_UPDATE_SCRIPT,
+      updateUrl: target,
     })
   }).catch((e) => {
     Logger.warn('UPDATE', '检查更新失败: ' + ((e && e.message) || e))
