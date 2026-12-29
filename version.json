@@ -1,9 +1,9 @@
 {
-  "version": "冬·冬至·母带v5.7",
-  "release_path": "releases/v5.7-sync.js",
-  "url": "https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/releases/v5.7-sync.js",
-  "cdn_url": "https://aka.doubaocdn.com/s/ptW1l3IxI1",
-  "sha256": "14a954fd6e139b7339bed51b642c4b2f7c4b813cd4850912475486e2c59fe8a3",
-  "size": 125788,
-  "updated": "2026-12-28"
+  "version": "冬·冬至·母带v5.8",
+  "release_path": "releases/v5.8-sync.js",
+  "url": "https://cdn.jsdelivr.net/gh/JudianL/coconut-source-live@main/releases/v5.8-sync.js",
+  "cdn_url": "https://aka.doubaocdn.com/s/XEyLpbUfzT",
+  "sha256": "9fb0fdeaaa23f0fc6d9b1b06bb4820b345d6fb83953a07add48ee98c73273cfb",
+  "size": 129395,
+  "updated": "2026-12-29"
 }
