@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
  * @description 椰子音源 × 回避聚合 QQ 增强池：仅 QQ音乐 / 网易云音乐双平台，仅保留无损及以上档位（去掉128k/320k）
- * @version 冬·冬至·母带v5.7
+ * @version 冬·冬至·母带v5.8
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,15 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.8（2026-12-29，网易无损修复版）：
+ *     1) 网易星海令牌端点 503、MF·Thomas 404、gdstudio 521、ikun 403，网易云官方匿名仅返回 320k MP3，
+ *        导致网易《起风了》《平凡之路》flac / flac24bit / master 全部失败；
+ *     2) 新增「迴·海棠网易无损」置于网易池首位：复用海棠网关签名票据解析网易 lossless / hires / jymaster / sky，
+ *        实测两首回归曲目均返回 HTTP 206 + fLaC；flac 用 lossless，flac24bit/master 优先 jymaster（24bit FLAC），
+ *        hires 优先 hires（不足时回落 jymaster/lossless），atmos/atmos_plus 优先 sky，逐级闸门拒绝有损；
+ *     3) 移除已实测失效的 MF·Thomas 网易、gdstudio 网易、ikun 网易路由，保留星海网易、网易云官方（配置 @wy_cookie）、
+ *        HYWmusic（配置 @hyw_key）作为后备；平台范围、纯无损音质列表、QQ 路由与自动同步规则不变；
+ *     4) 海棠网关票据/解析单次请求超时收紧到 1.8s/1.6s 并各重试 1 次，避免偶发慢连接触发整个后端 10 分钟冷却。
  *   - 冬·冬至·母带 v5.7（2026-12-28，QQ 无损修复版）：
  *     1) vkeys 主/备端点、收集聚合、MF·Z 均已失效（503/超时/DNS/仅 m4a），QQ 无损三档全部失败；
  *     2) 新增「迴·海棠无损」置于 QQ 池首位：复用海棠网关签名票据（HMAC-SHA256）解析 QQ lossless，
@@ -829,6 +838,16 @@ const htHeaders = (method, url, bodyStr) => {
     'User-Agent': 'lx-music-' + (env || 'desktop') + '/' + (version || '2.0.0'),
   }
 }
+const htWithTimeout = (promise, timeout, label) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('海棠网关: ' + label + '超时')), timeout)
+  Promise.resolve(promise).then((value) => {
+    clearTimeout(timer)
+    resolve(value)
+  }, (error) => {
+    clearTimeout(timer)
+    reject(error)
+  })
+})
 const htGetTicket = async () => {
   const now = Date.now()
   if (htTicketCache.ticket && now < htTicketCache.expiresAt) return htTicketCache.ticket
@@ -836,18 +855,26 @@ const htGetTicket = async () => {
   htTicketPending = (async () => {
     const body = JSON.stringify({ deviceId: htDeviceId, appVersion: HAITANG_GW.appVersion, platform: 'android' })
     const url = HAITANG_GW.base + '/gateway/ticket'
-    const res = await httpFetch(url, {
-      method: 'POST', timeout: 4500,
-      headers: htHeaders('POST', url, body), body,
-    })
-    const data = res.body
-    if (!data || !data.ticket) {
-      throw new Error('海棠网关: 领取票据失败 ' + ((data && (data.message || data.code)) || ('HTTP ' + res.statusCode)))
+    let lastError = null
+    // 网关偶发单次连接挂起：每次 1.8s 超时、最多重试 1 次，避免把整个后端拖到硬超时冷却。
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await htWithTimeout(httpFetch(url, {
+          method: 'POST', timeout: 1800, headers: htHeaders('POST', url, body), body,
+        }), 1800, '领取票据')
+        const data = res.body
+        if (data && data.ticket) {
+          const ttl = Number(data.expiresAt) || 0
+          const expiresAt = ttl > now ? ttl : now + 10 * 60 * 1000
+          htTicketCache = { ticket: data.ticket, expiresAt: Math.max(expiresAt - 60000, now + 5000) }
+          return htTicketCache.ticket
+        }
+        lastError = new Error('海棠网关: 领取票据失败 ' + ((data && (data.message || data.code)) || ('HTTP ' + res.statusCode)))
+      } catch (e) {
+        lastError = e
+      }
     }
-    const ttl = Number(data.expiresAt) || 0
-    const expiresAt = ttl > now ? ttl : now + 10 * 60 * 1000
-    htTicketCache = { ticket: data.ticket, expiresAt: Math.max(expiresAt - 60000, now + 5000) }
-    return htTicketCache.ticket
+    throw lastError || new Error('海棠网关: 领取票据失败')
   })()
   try {
     return await htTicketPending
@@ -858,10 +885,20 @@ const htGetTicket = async () => {
 const htResolve = async (source, rid, level) => {
   const url = HAITANG_GW.base + '/music/resolve-url'
   const body = JSON.stringify({ source, rid: String(rid), level })
-  const headers = htHeaders('POST', url, body)
-  headers.Authorization = 'Bearer ' + (await htGetTicket())
-  const res = await httpFetch(url, { method: 'POST', timeout: 4500, headers, body })
-  return res.body
+  const ticket = await htGetTicket()
+  let lastError = null
+  // 解析接口偶发单次慢请求：每次 1.6s 超时、最多重试 1 次；重试重新签名避免复用旧 nonce。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const headers = htHeaders('POST', url, body)
+      headers.Authorization = 'Bearer ' + ticket
+      const res = await htWithTimeout(httpFetch(url, { method: 'POST', timeout: 1600, headers, body }), 1600, '解析请求')
+      return res.body
+    } catch (e) {
+      lastError = e
+    }
+  }
+  throw lastError || new Error('海棠网关: 解析请求失败')
 }
 const hbHaitang = async (songmid, quality, musicInfo = {}) => {
   // 网关目前只对 tx 的 lossless 返回真 FLAC；hires 返回 404 的 RS 前缀、master/atmos 返回 m4a，
@@ -884,6 +921,58 @@ const hbHaitang = async (songmid, quality, musicInfo = {}) => {
   const clean = normalizeUrl(url).replace(/^http:\/\//, 'https://')
   if (!(await probeFlacUrl(clean))) throw contentError('海棠网关: 直链未通过真 FLAC 文件头校验')
   return clean
+}
+
+// ---------- 海棠网关 · 网易云无损（2026-12-29 实测直出真 FLAC） ----------
+// 复用同一海棠网关票据：source=wy，lossless=普通无损 FLAC、hires=高解析 FLAC、
+// jymaster=24bit 母带 FLAC、sky=沉浸声 FLAC（atmos 本身返回有损，故统一走 sky）。
+// 任一档位先过文件头校验，拒绝有损/加密内容；高阶按 24bit/高解析优先逐级回落，不冒充。
+const HT_WY_LEVELS = {
+  flac: ['lossless'],
+  flac24bit: ['jymaster', 'hires', 'lossless'],
+  hires: ['hires', 'jymaster', 'lossless'],
+  master: ['jymaster', 'hires', 'lossless'],
+  atmos: ['sky', 'jymaster', 'hires', 'lossless'],
+  atmos_plus: ['sky', 'jymaster', 'hires', 'lossless'],
+}
+const hbHaitangWy = async (songmid, quality, musicInfo = {}) => {
+  const levels = HT_WY_LEVELS[quality]
+  if (!levels) throw contentError('海棠网易: 不支持的音质')
+  const id = String(songmid || musicInfo.hash || '').trim()
+  if (!id) throw contentError('海棠网易: 缺少歌曲 ID')
+  let lastError = '无数据'
+  for (const level of levels) {
+    try {
+      let res = await htResolve('wy', id, level)
+      if (res && Number(res.code) !== 0 && /ticket/i.test(String(res.message || res.reason || ''))) {
+        htTicketCache = { ticket: '', expiresAt: 0 }
+        res = await htResolve('wy', id, level)
+      }
+      const data = res && res.data
+      const url = data && data.url
+      if (!res || Number(res.code) !== 0 || !url) {
+        lastError = (res && (res.message || res.reason || res.code)) || (level + ' 无数据')
+        continue
+      }
+      if (data.need_decrypt) {
+        lastError = level + ' 返回加密文件'
+        continue
+      }
+      const clean = normalizeUrl(url).replace(/^http:\/\//, 'https://')
+      if (audioUrlLooksLossy(clean)) {
+        lastError = level + ' 返回有损格式'
+        continue
+      }
+      if (!(await probeFlacUrl(clean))) {
+        lastError = level + ' 未通过真 FLAC 文件头校验'
+        continue
+      }
+      return clean
+    } catch (e) {
+      lastError = (e && e.message) || '网络错误'
+    }
+  }
+  throw contentError('海棠网易: ' + lastError)
 }
 
 // ---------- vkeys 母带直连（旧版 song/link 接口，实测可拿到真无损/母带） ----------
@@ -1272,15 +1361,16 @@ const wyWrap = (name, fn) => async (songmid, quality, musicInfo = {}) => {
 }
 
 const WY_BACKENDS_RAW = [
-  // 首选：星海自建后端直出网易真无损/母带 FLAC（2026-12-27 实测起风了/平凡之路 flac/hires/master 全通）。
-  // 原有 5 条网易路由近期陆续失效（Thomas 404、gdstudio 超时、ikun 403、官方匿名仅返有损），保留作兜底。
+  // 首选：海棠网关 source=wy 直出真无损/高解析/24bit 母带 FLAC（2026-12-29 实测
+  // 《起风了》《平凡之路》lossless/hires/jymaster/sky 均 206 + fLaC）。
+  {
+    name: '迴·海棠网易无损',
+    fetch: (songmid, quality, musicInfo = {}) => hbHaitangWy(songmid, quality, musicInfo),
+  },
+  // 后备：星海自建后端（2026-12-29 令牌端点 503，仍保留等待恢复）。
   {
     name: '迴·星海网易母带',
     fetch: (songmid, quality, musicInfo = {}) => hbXinghaiWy(songmid, quality, musicInfo),
-  },
-  {
-    name: 'MF·Thomas 网易母带',
-    fetch: async (songmid, quality) => mfThomas('wy', songmid, quality),
   },
   {
     name: '网易云官方',
@@ -1319,29 +1409,8 @@ const WY_BACKENDS_RAW = [
       throw contentError('网易云官方: ' + lastError)
     },
   },
-  {
-    name: 'gdstudio网易',
-    fetch: async (songmid, quality) => gdstudioNetease(songmid, quality),
-  },
-  {
-    name: 'ikun网易云',
-    fetch: async (songmid, quality, musicInfo = {}) => {
-      const songId = (musicInfo.hash != null) ? musicInfo.hash : songmid
-      const res = await httpFetch('https://c.wwwweb.top/music/url', {
-        method: 'POST', timeout: 5000,
-        headers: { 'Content-Type': 'application/json', 'User-Agent': 'lx-music-request/2.9.0' },
-        body: JSON.stringify({ source: 'wy', musicId: songId, quality }),
-        follow_max: 5,
-      })
-      const d = res.body
-      if (!d || isNaN(Number(d.code))) throw new Error('ikun网易云: 未知错误')
-      if (d.code === 200 && d.url) return d.url
-      if (d.code === 403) throw new Error('ikun网易云: 鉴权失败')
-      if (d.code === 429) throw new Error('ikun网易云: 请求过速')
-      throw new Error('ikun网易云: ' + (d.message || '获取URL失败'))
-    },
-  },
-  // 残像WY：接口实测持续 503/连接超时（4s+），已从兜底链移除，避免拖垮母带档的时间预算
+  // 已实测失效并移出网易池：MF·Thomas 网易（404）、gdstudio网易（521）、ikun网易云（403），
+  // 以及持续 503/超时的残像WY，避免死路由耗尽 7 秒取链预算。
   {
     name: 'HYWmusic',
     fetch: async (songmid, quality) => getHywUrl('wy', songmid, quality),
@@ -2318,7 +2387,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.7 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.8 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
