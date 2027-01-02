@@ -1,7 +1,7 @@
 /**
  * @name 两棵椰子树
- * @description 椰子音源 × 回避聚合 QQ 增强池：仅 QQ音乐 / 网易云音乐双平台，仅保留无损及以上档位（去掉128k/320k）
- * @version 冬·冬至·母带v5.8
+ * @description 椰子音源 × 回避聚合 QQ 增强池：网易云 / 酷我 / QQ / 酷狗四平台，仅保留 1600k 及以上高清无损档位
+ * @version 冬·冬至·母带v5.9
  * @author 椰椰 × 回避
  * @homepage https://github.com/Miao-moe/Coconut-Music-Source
  * @tx_cookie null
@@ -13,6 +13,15 @@
  * @apizero_key null
  * @migu_wen_key null
  * @changelog
+ *   - 冬·冬至·母带 v5.9（2027-01-02，四源 1600k 高清版）：
+ *     1) 恢复酷我音乐（kw）与酷狗音乐（kg）的注册、初始化上报与完整后端池，音源顺序为 wy / kw / tx / kg；
+ *     2) 清理低于 1600kbps 的档位：全平台移除 128k / 320k；网易云与酷狗移除普通无损 flac（约 900~1000kbps），
+ *        保留 flac24bit / hires / atmos / atmos_plus / master 五档高清及以上档位；
+ *     3) QQ 的 F000（《晴天》实测 1644kbps）与酷我 2000kflac（实测约 1647kbps）达到 1600k 门槛，予以保留；
+ *        所有无损/高清后端码率闸门统一提高到 1600kbps，低于门槛拒绝并切换路由；
+ *     4) 网易云、酷狗的高清档位映射去掉 lossless 回落，只接受 24bit / Hi-Res / 母带，
+ *        酷我高清档统一映射 2000kflac；酷狗高清档优先走 MF·Thomas lossless 真 FLAC（实测 52.83MB≈1647kbps，2.5s 超时重试），
+ *       星海酷狗母带作为后备；自动更新防降级逻辑不变。
  *   - 冬·冬至·母带 v5.8（2026-12-29，网易无损修复版）：
  *     1) 网易星海令牌端点 503、MF·Thomas 404、gdstudio 521、ikun 403，网易云官方匿名仅返回 320k MP3，
  *        导致网易《起风了》《平凡之路》flac / flac24bit / master 全部失败；
@@ -355,14 +364,20 @@ const inBackendCooldown = (source, name) => {
   return true
 }
 
-// ==================== 音质列表（仅 QQ音乐 / 网易云音乐；仅无损及以上，去掉 128k / 320k） ====================
-// Walnut 使用 master/atmos_plus/atmos/hires，标准 LX 使用 flac24bit；全部保留，内部统一映射。
+// ==================== 音质列表（网易云 / 酷我 / QQ / 酷狗；仅保留 1600k 及以上档位） ====================
+// 去掉 128k / 320k 有损档，并按实返码率清理低于 1600kbps 的普通无损档：
+// 网易云、酷狗普通无损（约 900~1000kbps）不再保留；QQ F000（晴天实测 1644kbps）与
+// 酷我 2000kflac（实测约 1647kbps）达到 1600k 门槛，予以保留。
+const HIGH_QUALITIES = ['flac24bit', 'hires', 'atmos', 'atmos_plus', 'master']
 const MUSIC_QUALITY = {
-  wy: ['flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
-  tx: ['flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
+  wy: HIGH_QUALITIES.slice(),
+  kw: ['flac'].concat(HIGH_QUALITIES),
+  tx: ['flac'].concat(HIGH_QUALITIES),
+  kg: HIGH_QUALITIES.slice(),
 }
 const MUSIC_SOURCE = Object.keys(MUSIC_QUALITY)
-const LOWEST_QUALITY = 'flac'
+const LOWEST_QUALITY = 'flac24bit'
+const MIN_AUDIO_KBPS = 1600
 
 // ==================== 各平台音质参数映射 ====================
 const TX_FILE_CONFIG = {
@@ -377,19 +392,16 @@ const TX_FILE_CONFIG = {
 }
 
 const WY_LEVEL_CANDIDATES = {
-  '128k': ['standard'],
-  '320k': ['exhigh'],
-  flac: ['lossless'],
-  flac24bit: ['jymaster', 'hires', 'lossless'],
+  flac24bit: ['jymaster', 'hires'],
   hires: ['hires', 'jymaster'],
   master: ['jymaster', 'hires'],
-  atmos: ['sky', 'jymaster', 'hires', 'lossless'],
-  atmos_plus: ['sky', 'jymaster', 'hires', 'lossless'],
+  atmos: ['sky', 'jymaster', 'hires'],
+  atmos_plus: ['sky', 'jymaster', 'hires'],
 }
 
 // 酷我最高标准无损为 2000kflac；4000kflac 实测对部分歌曲会降级返回 AAC 48k 或 mflac。
-const KW_BR_MAP = { '128k': '128kmp3', '320k': '320kmp3', flac: '2000kflac', flac24bit: '2000kflac' }
-const KW_APIZERO_Q_MAP = { '128k': 'h', '320k': 'p', flac: 'ff', flac24bit: 'ff' }
+const KW_BR_MAP = { flac: '2000kflac', flac24bit: '2000kflac', hires: '2000kflac', atmos: '2000kflac', atmos_plus: '2000kflac', master: '2000kflac' }
+const KW_APIZERO_Q_MAP = { flac: 'ff', flac24bit: 'ff', hires: 'ff', atmos: 'ff', atmos_plus: 'ff', master: 'ff' }
 
 const KG_LEVEL_MAP = { '128k': 'standard', '320k': 'exhigh', flac: 'lossless', flac24bit: 'hires' }
 
@@ -566,7 +578,7 @@ const isLosslessQuality = (quality) => LOSSLESS_QUALITY_SET.has(quality)
 const audioUrlLooksLossy = (url) => /\.(?:mp3|m4a|aac|ogg|wma)(?:$|[?#])/i.test(normalizeUrl(url))
 const audioUrlLooksFlac = (url) => /\.flac(?:$|[?#])/i.test(normalizeUrl(url))
 const audioUrlRank = { '128k': 1, '320k': 2, flac: 3, flac24bit: 4, hires: 5, master: 6, atmos: 6, atmos_plus: 6 }
-const LOSSLESS_MIN_KBPS = { flac: 500, flac24bit: 500, hires: 1000, master: 1500, atmos: 1200, atmos_plus: 1200 }
+const LOSSLESS_MIN_KBPS = { flac: MIN_AUDIO_KBPS, flac24bit: MIN_AUDIO_KBPS, hires: MIN_AUDIO_KBPS, master: MIN_AUDIO_KBPS, atmos: MIN_AUDIO_KBPS, atmos_plus: MIN_AUDIO_KBPS }
 const probeFlacUrl = async (url) => {
   try {
     const res = await httpFetch(url, {
@@ -637,10 +649,12 @@ const mfZQQ = async (songmid, quality, musicInfo = {}) => {
 
 // Thomas MF：最高档严格按 Master → Hi-Res → Lossless 尝试。
 const MF_THOMAS_LEVELS = {
-  '128k': ['standard'],
-  '320k': ['exhigh'],
   flac: ['lossless'],
-  flac24bit: ['jymaster', 'hires', 'lossless'],
+  flac24bit: ['jymaster', 'hires'],
+  hires: ['jymaster', 'hires'],
+  master: ['jymaster', 'hires'],
+  atmos: ['jymaster', 'hires'],
+  atmos_plus: ['jymaster', 'hires'],
 }
 const mfThomas = async (source, songId, quality) => {
   const id = String(songId || '').trim()
@@ -662,7 +676,7 @@ const mfThomas = async (source, songId, quality) => {
       continue
     }
     // 上游会对不支持的 level 静默降级；M800/M500 等 MP3 不能冒充母带或无损。
-    if ((quality === 'flac' || quality === 'flac24bit') && /\/(?:M500|M800|C2000|C4000|C6000|O6000)/i.test(url)) {
+    if (isLosslessQuality(quality) && /\/(?:M500|M800|C2000|C4000|C6000|O6000)/i.test(url)) {
       lastError = level + ' 仅返回有损音频'
       continue
     }
@@ -928,12 +942,11 @@ const hbHaitang = async (songmid, quality, musicInfo = {}) => {
 // jymaster=24bit 母带 FLAC、sky=沉浸声 FLAC（atmos 本身返回有损，故统一走 sky）。
 // 任一档位先过文件头校验，拒绝有损/加密内容；高阶按 24bit/高解析优先逐级回落，不冒充。
 const HT_WY_LEVELS = {
-  flac: ['lossless'],
-  flac24bit: ['jymaster', 'hires', 'lossless'],
-  hires: ['hires', 'jymaster', 'lossless'],
-  master: ['jymaster', 'hires', 'lossless'],
-  atmos: ['sky', 'jymaster', 'hires', 'lossless'],
-  atmos_plus: ['sky', 'jymaster', 'hires', 'lossless'],
+  flac24bit: ['jymaster', 'hires'],
+  hires: ['hires', 'jymaster'],
+  master: ['jymaster', 'hires'],
+  atmos: ['sky', 'jymaster', 'hires'],
+  atmos_plus: ['sky', 'jymaster', 'hires'],
 }
 const hbHaitangWy = async (songmid, quality, musicInfo = {}) => {
   const levels = HT_WY_LEVELS[quality]
@@ -979,7 +992,7 @@ const hbHaitangWy = async (songmid, quality, musicInfo = {}) => {
 // 实测《晴天》等多首：128k→M500、320k→M800、flac→F000、flac24bit→AI00(5.5Mbps)、
 // hires→Q0000(925kbps)、atmos→Q0010(2.3Mbps)、master→AI00。免 Cookie，返回 https 206 + fLaC。
 const HB_VKEYS_LINK_Q = { '128k': 6, '320k': 8, flac: 10, flac24bit: 14, hires: 13, atmos: 16, atmos_plus: 16, master: 14 }
-const HB_VKEYS_MIN_KBPS = { '128k': 100, '320k': 250, flac: 700, flac24bit: 1500, hires: 800, atmos: 1500, atmos_plus: 1500, master: 2000 }
+const HB_VKEYS_MIN_KBPS = { flac: MIN_AUDIO_KBPS, flac24bit: MIN_AUDIO_KBPS, hires: MIN_AUDIO_KBPS, atmos: MIN_AUDIO_KBPS, atmos_plus: MIN_AUDIO_KBPS, master: MIN_AUDIO_KBPS }
 const hbVkeysLink = async (songmid, quality, musicInfo = {}) => {
   const { mid } = await hbQQMid(songmid, musicInfo)
   const q = HB_VKEYS_LINK_Q[quality]
@@ -1334,7 +1347,7 @@ const TX_BACKENDS = [
 
 // ==================== 网易云后端池 ====================
 const WY_LEVEL_RANK = { standard: 0, higher: 1, exhigh: 2, lossless: 3, hires: 4, jyeffect: 4, sky: 5, jymaster: 5 }
-const WY_MIN_LEVEL_RANK = { '128k': 0, '320k': 2, flac: 3, flac24bit: 3, hires: 4, master: 5, atmos: 5, atmos_plus: 5 }
+const WY_MIN_LEVEL_RANK = { flac: 4, flac24bit: 4, hires: 4, master: 5, atmos: 5, atmos_plus: 5 }
 const wyCheckSongQuality = (name, quality, song, url) => {
   if (!isLosslessQuality(quality)) return
   const u = normalizeUrl(url)
@@ -1458,7 +1471,7 @@ const kwCheckResponseQuality = (name, quality, info, url) => {
   const fmt = String((info && info.format) || '').toLowerCase()
   const br = Number(String((info && info.bitrate) || '').replace(/[^\d]/g, '')) || 0
   if (fmt && fmt !== 'flac') throw contentError(name + ': 实返 ' + fmt + '，未达无损')
-  if (br && br < 500) throw contentError(name + ': 实返 ' + br + 'kbps，未达无损')
+  if (br && br < MIN_AUDIO_KBPS) throw contentError(name + ': 实返 ' + br + 'kbps，未达 ' + MIN_AUDIO_KBPS + 'kbps')
   if (kwUrlDowngradeReason(url, quality)) throw contentError(name + ': 无损档仅返回有损直链')
 }
 
@@ -1750,7 +1763,7 @@ const hbXinghaiKw = async (songmid, quality, musicInfo = {}) => {
     const fmt = String(d.format || '').toLowerCase()
     if (fmt && fmt !== 'flac') throw contentError('星海酷我: 实返 ' + fmt + '，未达无损')
     const br = Number(String(d.br || '').replace(/[^\d]/g, '')) || 0
-    if (br && br < 500) throw contentError('星海酷我: 实返 ' + br + 'kbps，未达无损')
+    if (br && br < MIN_AUDIO_KBPS) throw contentError('星海酷我: 实返 ' + br + 'kbps，未达 ' + MIN_AUDIO_KBPS + 'kbps')
   }
   return normalizeUrl(d.url)
 }
@@ -1858,17 +1871,48 @@ const kgWrap = (name, fn) => async (songmid, quality, musicInfo = {}) => {
   }
   return url
 }
+// 酷狗 Thomas lossless：实测 52.83MB FLAC（约 1647kbps，达 1600k 门槛）。
+// 上游 hires/jymaster 对无登录态会静默降级为 C2000 M4A（有损），必须拒绝；高清档统一走 lossless。
+const thomasKgLossless = async (hash) => {
+  let lastError = '无可用直链'
+  // 实测该公益接口偶发挂起（约 1/5），单次 2.5 秒超时后立即重试一次，避免占满 7 秒预算。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let res
+    try {
+      res = await httpFetch('https://musicapi.haitangw.net/music/kg_song_kw.php?' + objToForm({ id: hash, type: 'json', level: 'lossless' }), {
+        method: 'GET', timeout: 2500,
+        headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      })
+    } catch (e) {
+      lastError = (e && e.message) || '请求超时'
+      continue
+    }
+    const d = res.body
+    const url = d && d.data && (d.data.url || d.data.music_url)
+    if (!d || Number(d.code) !== 200 || !url || url === 'None') {
+      lastError = (d && (d.msg || d.message)) || '无可用直链'
+      continue
+    }
+    if (audioUrlLooksLossy(url) || !audioUrlLooksFlac(url)) {
+      lastError = 'lossless 仅返回有损音频'
+      continue
+    }
+    return url
+  }
+  throw contentError('Thomas 酷狗: ' + lastError)
+}
 const KG_BACKENDS_RAW = [
-  // 首选：星海自建后端直出酷狗母带（真 FLAC，200~500ms）
-  { name: '迴·星海酷狗母带', fetch: hbWrap('星海酷狗', hbXinghaiKg) },
   {
     name: 'MF·Thomas 酷狗',
     fetch: async (songmid, quality, musicInfo = {}) => {
       const hash = musicInfo.hash || musicInfo.songmid || songmid
       if (!hash) throw contentError('Thomas 酷狗: 缺少 hash')
-      return mfThomas('kg', hash, quality)
+      // 仅接受真无损 FLAC（拒绝上游静默返回的 C2000/M800 等有损 M4A/MP3）
+      return thomasKgLossless(hash)
     },
   },
+  // 星海自建后端直出酷狗母带（真 FLAC）；当前上游 403 时仍作后备，恢复后可直出母带
+  { name: '迴·星海酷狗母带', fetch: hbWrap('星海酷狗', hbXinghaiKg) },
   {
     name: 'HYWmusic',
     fetch: async (songmid, quality) => getHywUrl('kg', songmid, quality),
@@ -2187,11 +2231,13 @@ const MG_BACKENDS_RAW = [
 ]
 const MG_BACKENDS = MG_BACKENDS_RAW.map(b => ({ name: b.name, fetch: mgWrap(b.name, b.fetch) }))
 
-// ==================== 统一音源注册表（仅保留 QQ音乐 / 网易云音乐） ====================
+// ==================== 统一音源注册表（网易云 / 酷我 / QQ / 酷狗） ====================
 // 平台名称、音质和后端在同一处注册，事件处理与初始化不再各自维护映射。
 const SOURCE_CONFIG = {
   wy: { name: '网易云音乐', qualitys: MUSIC_QUALITY.wy, backends: WY_BACKENDS },
+  kw: { name: '酷我音乐', qualitys: MUSIC_QUALITY.kw, backends: KW_BACKENDS },
   tx: { name: 'QQ音乐', qualitys: MUSIC_QUALITY.tx, backends: TX_BACKENDS },
+  kg: { name: '酷狗音乐', qualitys: MUSIC_QUALITY.kg, backends: KG_BACKENDS },
 }
 
 // ==================== 歌曲 ID 提取与音质候选 ====================
@@ -2387,7 +2433,7 @@ MUSIC_SOURCE.forEach((item) => {
 send(EVENT_NAMES.inited, { openDevTools: false, sources: musicSources })
 
 // 启动日志（同时写入环形缓冲，可用 __coconutLog.dump() 导出）
-Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.8 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
+Logger.info('INIT', '两棵椰子树 冬·冬至·母带v5.9 已加载完成 (' + (env || 'unknown') + (version ? '，LX ' + version : '') + ')')
 Logger.info('INIT', '平台顺序: ' + MUSIC_SOURCE.join(' -> '))
 Logger.info('INIT', '后端数: ' + MUSIC_SOURCE.map(key => SOURCE_CONFIG[key].name + '=' + SOURCE_CONFIG[key].backends.length).join(' | '))
 Logger.info('INIT', '兜底策略: MF/LX 顺序兜底 + 路由冷却 ' + Math.round(BACKEND_COOLDOWN_MS / 60000) + ' 分钟 + 单后端 ' + BACKEND_TIMEOUT_MS + 'ms + 总预算 ' + REQUEST_BUDGET_MS + 'ms')
